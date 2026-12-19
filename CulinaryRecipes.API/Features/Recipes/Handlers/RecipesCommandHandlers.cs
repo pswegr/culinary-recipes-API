@@ -27,16 +27,31 @@ namespace CulinaryRecipes.API.Features.Recipes.Handlers
             RecipesModel? recipeModel;
             try
             {
-                recipeModel = JsonSerializer.Deserialize<RecipesModel>(request.RecipeJson);
-            }
-            catch (JsonException)
-            {
-                return UpsertRecipeResult.BadRequest();
-            }
+                using var document = JsonDocument.Parse(request.RecipeJson);
+                recipeModel = document.Deserialize<RecipesModel>();
+                if (recipeModel == null)
+                {
+                    return UpsertRecipeResult.BadRequest();
+                }
 
-            if (recipeModel == null)
+                var errors = ValidateRecipe(recipeModel, document.RootElement);
+                if (errors.Count > 0)
+                {
+                    return UpsertRecipeResult.BadRequest(errors);
+                }
+            }
+            catch (JsonException exception)
             {
-                return UpsertRecipeResult.BadRequest();
+                // Map deserialization failures inside list items to their parent field.
+                return exception.Path?.Split('[', 2)[0] switch
+                {
+                    "$.servings" => UpsertRecipeResult.BadRequest("servings", "positiveInteger"),
+                    "$.preparationTime" => UpsertRecipeResult.BadRequest("preparationTime", "nonNegativeInteger"),
+                    "$.cookingTime" => UpsertRecipeResult.BadRequest("cookingTime", "nonNegativeInteger"),
+                    "$.ingredients" => UpsertRecipeResult.BadRequest("ingredients"),
+                    "$.instructions" => UpsertRecipeResult.BadRequest("instructions"),
+                    _ => UpsertRecipeResult.BadRequest()
+                };
             }
 
             var photoUploadResult = new ImageUploadResult();
@@ -94,6 +109,38 @@ namespace CulinaryRecipes.API.Features.Recipes.Handlers
             await _unitOfWork.Recipes.InsertAsync(recipeModel);
             await _unitOfWork.SaveChangesAsync();
             return UpsertRecipeResult.Created(recipeModel);
+        }
+
+        private static Dictionary<string, string[]> ValidateRecipe(RecipesModel recipe, JsonElement source)
+        {
+            var errors = new Dictionary<string, string[]>();
+            if (string.IsNullOrWhiteSpace(recipe.title))
+                errors["title"] = ["required"];
+            if (string.IsNullOrWhiteSpace(recipe.description))
+                errors["description"] = ["required"];
+            if (string.IsNullOrWhiteSpace(recipe.category))
+                errors["category"] = ["required"];
+
+            if (recipe.servings < 1)
+                errors["servings"] = ["positiveInteger"];
+            // Missing integer properties deserialize as zero, which is a valid duration.
+            if (recipe.preparationTime < 0 || !source.TryGetProperty("preparationTime", out _))
+                errors["preparationTime"] = ["nonNegativeInteger"];
+            if (recipe.cookingTime < 0 || !source.TryGetProperty("cookingTime", out _))
+                errors["cookingTime"] = ["nonNegativeInteger"];
+
+            if (recipe.ingredients is not { Count: > 0 })
+                errors["ingredients"] = ["required"];
+            else if (recipe.ingredients.Any(item => string.IsNullOrWhiteSpace(item?.name)
+                || string.IsNullOrWhiteSpace(item.quantity)))
+                errors["ingredients"] = ["invalid"];
+
+            if (recipe.instructions is not { Count: > 0 })
+                errors["instructions"] = ["required"];
+            else if (recipe.instructions.Any(string.IsNullOrWhiteSpace))
+                errors["instructions"] = ["invalid"];
+
+            return errors;
         }
 
         private static Photo BuildPhoto(ImageUploadResult imageUploadResult)

@@ -47,7 +47,7 @@ namespace CulinaryRecipes.API.Controllers
 
         [HttpPost("UpsertWithImage")]
         [Authorize]
-        public async Task<IActionResult> Upsert([FromForm] string recipe, IFormFile? photo)
+        public async Task<IActionResult> Upsert([FromForm] string? recipe, IFormFile? photo)
         {
             var userNick = User.FindFirstValue(ClaimTypes.GivenName);
             var isAdmin = User.IsInRole("Admin");
@@ -55,7 +55,7 @@ namespace CulinaryRecipes.API.Controllers
 
             return result.Status switch
             {
-                UpsertRecipeStatus.BadRequest => BadRequest(),
+                UpsertRecipeStatus.BadRequest => ValidationProblem(new ValidationProblemDetails(result.Errors)),
                 UpsertRecipeStatus.NotFound => NotFound(),
                 UpsertRecipeStatus.Unauthorized => Unauthorized(),
                 UpsertRecipeStatus.Updated => NoContent(),
