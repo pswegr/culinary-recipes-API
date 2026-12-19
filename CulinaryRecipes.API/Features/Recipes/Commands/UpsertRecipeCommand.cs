@@ -5,7 +5,7 @@ using Microsoft.AspNetCore.Http;
 namespace CulinaryRecipes.API.Features.Recipes.Commands
 {
     public sealed record UpsertRecipeCommand(
-        string RecipeJson,
+        string? RecipeJson,
         IFormFile? Photo,
         string? UserNick,
         bool IsAdmin) : IRequest<UpsertRecipeResult>;

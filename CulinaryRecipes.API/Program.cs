@@ -23,9 +23,17 @@ builder.Services.AddCors(options =>
 {
     options.AddPolicy(CorsPolicyName, policy =>
     {
-        policy.WithOrigins(
-                "https://netreci.com",
-                "https://www.netreci.com")
+        var allowedOrigins = new List<string>
+        {
+            "https://netreci.com",
+            "https://www.netreci.com"
+        };
+        if (builder.Environment.IsDevelopment())
+        {
+            allowedOrigins.Add("http://localhost:4200");
+        }
+
+        policy.WithOrigins(allowedOrigins.ToArray())
             .AllowAnyHeader()
             .AllowAnyMethod()
             .AllowCredentials();

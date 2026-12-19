@@ -1,13 +1,17 @@
 using CloudinaryDotNet.Actions;
+using CulinaryRecipes.API.Controllers;
 using CulinaryRecipes.API.Features.Recipes.Commands;
 using CulinaryRecipes.API.Features.Recipes.Handlers;
 using CulinaryRecipes.API.Features.Recipes.Queries;
 using CulinaryRecipes.API.Features.Recipes.Results;
+using CulinaryRecipes.API.Mediation;
 using CulinaryRecipes.API.Models;
 using CulinaryRecipes.API.Repositories;
 using CulinaryRecipes.API.Services.Interfaces;
 using CulinaryRecipes.API.UnitOfWork;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using System.Text.Json;
 using Xunit;
@@ -123,14 +127,84 @@ namespace CulinaryRecipes.API.Tests.Handlers
             Assert.Equal(true, repo.LastGetFavoritesTagsPublishedOnly);
         }
 
-        [Fact]
-        public async Task UpsertRecipeCommandHandler_ReturnsBadRequest_OnInvalidJson()
+        [Theory]
+        [InlineData(null, "recipe", "invalid")]
+        [InlineData("  ", "recipe", "invalid")]
+        [InlineData("not-json", "recipe", "invalid")]
+        [InlineData("null", "recipe", "invalid")]
+        [InlineData("""{"servings":1.5}""", "servings", "positiveInteger")]
+        [InlineData("""{"preparationTime":null}""", "preparationTime", "nonNegativeInteger")]
+        [InlineData("""{"cookingTime":2147483648}""", "cookingTime", "nonNegativeInteger")]
+        [InlineData("""{"ingredients":[{"quantity":1}]}""", "ingredients", "invalid")]
+        [InlineData("""{"instructions":["Mix",false]}""", "instructions", "invalid")]
+        public async Task UpsertRecipeCommandHandler_ReportsInvalidJson(string? json, string field, string code)
         {
             var handler = new UpsertRecipeCommandHandler(new FakeUnitOfWork(new FakeRecipesRepository()), new FakePhotoService());
 
-            var result = await handler.Handle(new UpsertRecipeCommand("not-json", null, "nick", false), default);
+            var result = await handler.Handle(new UpsertRecipeCommand(json, null, "nick", false), default);
 
             Assert.Equal(UpsertRecipeStatus.BadRequest, result.Status);
+            Assert.Equal(code, Assert.Single(result.Errors[field]));
+        }
+
+        [Theory]
+        [InlineData(null)]
+        [InlineData("1")]
+        public async Task Upsert_ReportsFieldErrorsBeforeUploadsOrWrites(string? id)
+        {
+            var repo = new FakeRecipesRepository { GetByIdReturn = CreateRecipe("1") };
+            var unitOfWork = new FakeUnitOfWork(repo);
+            var photos = new FakePhotoService();
+            using var services = new ServiceCollection()
+                .AddSingleton<IRequestHandler<UpsertRecipeCommand, UpsertRecipeResult>>(
+                    new UpsertRecipeCommandHandler(unitOfWork, photos))
+                .BuildServiceProvider();
+            var controller = new RecipesController(new Mediator(services))
+            {
+                ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+            };
+            var json = JsonSerializer.Serialize(new Recipes
+            {
+                id = id, title = " ", description = "\t", category = "\n",
+                servings = 0, preparationTime = -1, cookingTime = -1
+            });
+            var photo = new FormFile(Stream.Null, 0, 0, "photo", "recipe.jpg");
+
+            var response = Assert.IsAssignableFrom<ObjectResult>(await controller.Upsert(json, photo));
+
+            Assert.Equal(StatusCodes.Status400BadRequest, response.StatusCode);
+            var errors = Assert.IsType<ValidationProblemDetails>(response.Value).Errors;
+            Assert.Equal(8, errors.Count);
+            foreach (var field in new[] { "title", "description", "category", "ingredients", "instructions" })
+                Assert.Equal("required", Assert.Single(errors[field]));
+            Assert.Equal("positiveInteger", Assert.Single(errors["servings"]));
+            Assert.Equal("nonNegativeInteger", Assert.Single(errors["preparationTime"]));
+            Assert.Equal("nonNegativeInteger", Assert.Single(errors["cookingTime"]));
+            Assert.Equal(0, photos.UploadCallCount);
+            Assert.Equal(0, repo.InsertCallCount);
+            Assert.Equal(0, repo.ReplaceCallCount);
+            Assert.Equal(0, unitOfWork.SaveChangesCallCount);
+        }
+
+        [Fact]
+        public async Task UpsertRecipeCommandHandler_RejectsMissingDurationsAndInvalidListItems()
+        {
+            var handler = new UpsertRecipeCommandHandler(new FakeUnitOfWork(new FakeRecipesRepository()), new FakePhotoService());
+            const string json = """
+                {
+                  "title":"Title", "category":"Dinner", "description":"Soup", "servings":1,
+                  "ingredients":[{"name":"salt", "quantity":"1"}, {"name":"water", "quantity":"  "}],
+                  "instructions":["Mix", " "]
+                }
+                """;
+
+            var result = await handler.Handle(new UpsertRecipeCommand(json, null, "nick", false), default);
+
+            Assert.Equal(UpsertRecipeStatus.BadRequest, result.Status);
+            Assert.Equal("nonNegativeInteger", Assert.Single(result.Errors["preparationTime"]));
+            Assert.Equal("nonNegativeInteger", Assert.Single(result.Errors["cookingTime"]));
+            Assert.Equal("invalid", Assert.Single(result.Errors["ingredients"]));
+            Assert.Equal("invalid", Assert.Single(result.Errors["instructions"]));
         }
 
         [Fact]
@@ -192,7 +266,11 @@ namespace CulinaryRecipes.API.Tests.Handlers
             var repo = new FakeRecipesRepository();
             var unitOfWork = new FakeUnitOfWork(repo);
             var handler = new UpsertRecipeCommandHandler(unitOfWork, new FakePhotoService());
-            var json = JsonSerializer.Serialize(CreateRecipe(id: null));
+            var recipe = CreateRecipe(id: null);
+            recipe.preparationTime = 0;
+            recipe.cookingTime = 0;
+            recipe.ingredients = [new Ingredient { name = "salt", quantity = "to taste" }];
+            var json = JsonSerializer.Serialize(recipe);
 
             var result = await handler.Handle(new UpsertRecipeCommand(json, null, "nick", false), default);
 
