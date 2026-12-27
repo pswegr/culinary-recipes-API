@@ -23,7 +23,8 @@ namespace CulinaryRecipes.API.Features.Recipes.Handlers
                 request.Category,
                 request.PublishedOnly,
                 request.UserNick,
-                request.Content);
+                request.Content,
+                request.Language);
         }
     }
 
@@ -43,7 +44,8 @@ namespace CulinaryRecipes.API.Features.Recipes.Handlers
                 request.Tags,
                 request.Category,
                 request.PublishedOnly,
-                request.Content);
+                request.Content,
+                request.Language);
         }
     }
 
@@ -73,7 +75,7 @@ namespace CulinaryRecipes.API.Features.Recipes.Handlers
 
         public Task<List<string>> Handle(GetCategoriesQuery request, CancellationToken cancellationToken)
         {
-            var categories = _unitOfWork.Recipes.GetCategories(request.SearchText);
+            var categories = _unitOfWork.Recipes.GetCategories(request.SearchText, request.Language);
             return Task.FromResult(categories);
         }
     }
@@ -89,7 +91,7 @@ namespace CulinaryRecipes.API.Features.Recipes.Handlers
 
         public async Task<List<string>> Handle(GetTagsQuery request, CancellationToken cancellationToken)
         {
-            return await _unitOfWork.Recipes.GetTagsAsync(request.PublishedOnly, request.UserNick);
+            return await _unitOfWork.Recipes.GetTagsAsync(request.PublishedOnly, request.UserNick, request.Language);
         }
     }
 
@@ -104,7 +106,7 @@ namespace CulinaryRecipes.API.Features.Recipes.Handlers
 
         public async Task<List<string>> Handle(GetFavoritesTagsQuery request, CancellationToken cancellationToken)
         {
-            return await _unitOfWork.Recipes.GetFavoritesTagsAsync(request.UserId, request.PublishedOnly);
+            return await _unitOfWork.Recipes.GetFavoritesTagsAsync(request.UserId, request.PublishedOnly, request.Language);
         }
     }
 }

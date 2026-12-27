@@ -39,6 +39,41 @@ dotnet run --project CulinaryRecipes.API/CulinaryRecipes.API.csproj
    - Register account: `POST /api/Account/register` (confirmation email is sent)
    - Forgot password: `POST /api/Account/forgotPassword` (reset email is sent)
 
+## Recipe languages
+
+`POST /api/Recipes/UpsertWithTranslations` accepts a multipart `recipe` JSON field and an optional `photo`. The previous `UpsertWithImage` route remains available for older clients. Deploy or restart the updated API before using the translation editor. Servers that only support the previous route silently discard translation fields.
+
+Set `language` to `en` or `pl` for the original content. Include each additional language once in `translations`. Send an empty array to keep only the original. The editor shares servings, times, publication status and the photo across versions.
+
+```json
+{
+  "language": "en",
+  "title": "Cucumber salad",
+  "description": "A quick side dish.",
+  "category": "Salads",
+  "ingredients": [{ "name": "Cucumber", "quantity": "1", "unit": "" }],
+  "instructions": ["Slice the cucumber."],
+  "tags": ["quick"],
+  "servings": 2,
+  "preparationTime": 5,
+  "cookingTime": 0,
+  "published": false,
+  "translations": [{
+    "language": "pl",
+    "title": "Sałatka z ogórka",
+    "description": "Szybki dodatek do obiadu.",
+    "category": "Sałatki",
+    "ingredients": [{ "name": "Ogórek", "quantity": "1", "unit": "" }],
+    "instructions": ["Pokrój ogórka."],
+    "tags": ["szybkie"]
+  }]
+}
+```
+
+The API validates every version before uploading the photo. Validation errors for additional languages use field paths such as `translations.pl.title`. Legacy clients can still submit a recipe without language metadata. Such edits preserve existing translations.
+
+Lists, categories and tag endpoints accept an optional `language` query parameter. Search and filters use that version when available and otherwise use the original. Recipe responses always contain the original fields and all translations. Existing recipes work without a database migration.
+
 ## Messaging OpenAPI + SignalR integration guide
 
 ### Where to find API docs

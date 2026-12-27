@@ -12,6 +12,8 @@ using CulinaryRecipes.API.UnitOfWork;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.DependencyInjection;
+using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
 using MongoDB.Driver;
 using System.Text.Json;
 using Xunit;
@@ -29,11 +31,12 @@ namespace CulinaryRecipes.API.Tests.Handlers
             };
             var handler = new GetRecipesQueryHandler(new FakeUnitOfWork(repo));
 
-            var result = await handler.Handle(new GetRecipesQuery(new[] { "tag" }, "cat", "text", true, "nick"), default);
+            var result = await handler.Handle(new GetRecipesQuery(new[] { "tag" }, "cat", "text", true, "nick", "pl"), default);
 
             Assert.Single(result);
             Assert.Equal("1", result[0].id);
             Assert.True(repo.LastGetFilteredArgs.HasValue);
+            Assert.Equal("pl", repo.LastLanguage);
             var args = repo.LastGetFilteredArgs.Value;
             Assert.Equal(new[] { "tag" }, args.Tags);
             Assert.Equal("cat", args.Category);
@@ -51,11 +54,12 @@ namespace CulinaryRecipes.API.Tests.Handlers
             };
             var handler = new GetFavoritesQueryHandler(new FakeUnitOfWork(repo));
 
-            var result = await handler.Handle(new GetFavoritesQuery("user", new[] { "tag" }, "cat", "text", true), default);
+            var result = await handler.Handle(new GetFavoritesQuery("user", new[] { "tag" }, "cat", "text", true, "en"), default);
 
             Assert.Single(result);
             Assert.Equal("2", result[0].id);
             Assert.True(repo.LastGetFavoritesArgs.HasValue);
+            Assert.Equal("en", repo.LastLanguage);
             var args = repo.LastGetFavoritesArgs.Value;
             Assert.Equal("user", args.UserId);
             Assert.Equal(new[] { "tag" }, args.Tags);
@@ -89,10 +93,11 @@ namespace CulinaryRecipes.API.Tests.Handlers
             };
             var handler = new GetCategoriesQueryHandler(new FakeUnitOfWork(repo));
 
-            var result = await handler.Handle(new GetCategoriesQuery("cat"), default);
+            var result = await handler.Handle(new GetCategoriesQuery("cat", "pl"), default);
 
             Assert.Equal(2, result.Count);
             Assert.Equal("cat", repo.LastCategoriesSearchText);
+            Assert.Equal("pl", repo.LastLanguage);
         }
 
         [Fact]
@@ -104,11 +109,12 @@ namespace CulinaryRecipes.API.Tests.Handlers
             };
             var handler = new GetTagsQueryHandler(new FakeUnitOfWork(repo));
 
-            var result = await handler.Handle(new GetTagsQuery(true, "nick"), default);
+            var result = await handler.Handle(new GetTagsQuery(true, "nick", "pl"), default);
 
             Assert.Equal(2, result.Count);
             Assert.Equal(true, repo.LastGetTagsPublishedOnly);
             Assert.Equal("nick", repo.LastGetTagsUserNick);
+            Assert.Equal("pl", repo.LastLanguage);
         }
 
         [Fact]
@@ -120,11 +126,12 @@ namespace CulinaryRecipes.API.Tests.Handlers
             };
             var handler = new GetFavoritesTagsQueryHandler(new FakeUnitOfWork(repo));
 
-            var result = await handler.Handle(new GetFavoritesTagsQuery("user", true), default);
+            var result = await handler.Handle(new GetFavoritesTagsQuery("user", true, "en"), default);
 
             Assert.Single(result);
             Assert.Equal("user", repo.LastGetFavoritesTagsUserId);
             Assert.Equal(true, repo.LastGetFavoritesTagsPublishedOnly);
+            Assert.Equal("en", repo.LastLanguage);
         }
 
         [Theory]
@@ -137,6 +144,8 @@ namespace CulinaryRecipes.API.Tests.Handlers
         [InlineData("""{"cookingTime":2147483648}""", "cookingTime", "nonNegativeInteger")]
         [InlineData("""{"ingredients":[{"quantity":1}]}""", "ingredients", "invalid")]
         [InlineData("""{"instructions":["Mix",false]}""", "instructions", "invalid")]
+        [InlineData("""{"language":42}""", "language", "invalid")]
+        [InlineData("""{"translations":[{"ingredients":[{"quantity":1}]}]}""", "translations", "invalid")]
         public async Task UpsertRecipeCommandHandler_ReportsInvalidJson(string? json, string field, string code)
         {
             var handler = new UpsertRecipeCommandHandler(new FakeUnitOfWork(new FakeRecipesRepository()), new FakePhotoService());
@@ -205,6 +214,118 @@ namespace CulinaryRecipes.API.Tests.Handlers
             Assert.Equal("nonNegativeInteger", Assert.Single(result.Errors["cookingTime"]));
             Assert.Equal("invalid", Assert.Single(result.Errors["ingredients"]));
             Assert.Equal("invalid", Assert.Single(result.Errors["instructions"]));
+        }
+
+        [Theory]
+        [InlineData("""{"language":"fr"}""", "language", "invalid")]
+        [InlineData("""{"language":""}""", "language", "invalid")]
+        [InlineData("""{"translations":[{"language":"en"}]}""", "language", "required")]
+        [InlineData("""{"language":"pl","translations":null}""", "translations", "invalid")]
+        [InlineData("""{"language":"pl","translations":[null]}""", "translations", "invalid")]
+        [InlineData("""{"language":"pl","translations":[{}]}""", "translations", "invalid")]
+        [InlineData("""{"language":"pl","translations":[{"language":"de"}]}""", "translations", "invalid")]
+        [InlineData("""{"language":"pl","translations":[{"language":"pl"}]}""", "translations", "invalid")]
+        [InlineData("""{"language":"pl","translations":[{"language":"en"},{"language":"en"}]}""", "translations", "invalid")]
+        public async Task Upsert_RejectsInvalidLanguageSelection(string json, string field, string code)
+        {
+            var handler = new UpsertRecipeCommandHandler(new FakeUnitOfWork(new FakeRecipesRepository()), new FakePhotoService());
+            var result = await handler.Handle(new UpsertRecipeCommand(json, null, "nick", false), default);
+
+            Assert.Equal(UpsertRecipeStatus.BadRequest, result.Status);
+            Assert.Equal(code, Assert.Single(result.Errors[field]));
+        }
+
+        [Fact]
+        public async Task Upsert_ReportsIncompleteTranslationBeforeUploadOrWrite()
+        {
+            var recipe = CreateRecipe("1");
+            recipe.language = "en";
+            recipe.translations = [new RecipeTranslation
+            {
+                language = "pl", title = "  ",
+                ingredients = [new Ingredient { name = "sól", quantity = " " }],
+                instructions = [" "]
+            }];
+            var repository = new FakeRecipesRepository { GetByIdReturn = CreateRecipe("1", "nick") };
+            var photos = new FakePhotoService();
+            var handler = new UpsertRecipeCommandHandler(new FakeUnitOfWork(repository), photos);
+            var photo = new FormFile(Stream.Null, 0, 0, "photo", "recipe.jpg");
+
+            var result = await handler.Handle(new UpsertRecipeCommand(JsonSerializer.Serialize(recipe), photo, "nick", false), default);
+
+            Assert.Equal(UpsertRecipeStatus.BadRequest, result.Status);
+            Assert.Equal(5, result.Errors.Count);
+            foreach (var field in new[] { "title", "description", "category" })
+                Assert.Equal("required", Assert.Single(result.Errors[$"translations.pl.{field}"]));
+            Assert.Equal("invalid", Assert.Single(result.Errors["translations.pl.ingredients"]));
+            Assert.Equal("invalid", Assert.Single(result.Errors["translations.pl.instructions"]));
+            Assert.Equal(0, photos.UploadCallCount);
+            Assert.Equal(0, repository.ReplaceCallCount);
+        }
+
+        [Fact]
+        public async Task Upsert_PersistsMultipleLanguagesAndCanEditOrRemoveTranslations()
+        {
+            var repository = new FakeRecipesRepository();
+            var handler = new UpsertRecipeCommandHandler(new FakeUnitOfWork(repository), new FakePhotoService());
+            var recipe = CreateRecipe(null);
+            recipe.language = "en";
+            recipe.translations = [new RecipeTranslation
+            {
+                language = "pl", title = "Zupa", description = "Prosta zupa", category = "Obiad",
+                ingredients = [new Ingredient { name = "sól", quantity = "1", unit = "łyżeczka" }],
+                instructions = ["Wymieszaj."], tags = ["szybkie"]
+            }];
+
+            var result = await handler.Handle(new UpsertRecipeCommand(JsonSerializer.Serialize(recipe), null, "nick", false), default);
+
+            Assert.Equal(UpsertRecipeStatus.Created, result.Status);
+            var saved = BsonSerializer.Deserialize<Recipes>(repository.LastInserted!.ToBson());
+            Assert.Equal("en", saved.language);
+            Assert.Equal("title", saved.title);
+            var translation = Assert.Single(saved.translations);
+            Assert.Equal("pl", translation.language);
+            Assert.Equal("Zupa", translation.title);
+            Assert.Equal("Prosta zupa", translation.description);
+            Assert.Equal("Obiad", translation.category);
+            Assert.Equal("sól", Assert.Single(translation.ingredients).name);
+            Assert.Equal("Wymieszaj.", Assert.Single(translation.instructions));
+            Assert.Equal("szybkie", Assert.Single(translation.tags));
+
+            repository.GetByIdReturn = saved;
+            recipe.id = "1";
+            recipe.translations[0].title = "Nowa zupa";
+            result = await handler.Handle(new UpsertRecipeCommand(JsonSerializer.Serialize(recipe), null, "nick", false), default);
+            Assert.Equal(UpsertRecipeStatus.Updated, result.Status);
+            Assert.Equal("Nowa zupa", Assert.Single(repository.LastReplaced!.translations).title);
+
+            recipe.translations.Clear();
+            result = await handler.Handle(new UpsertRecipeCommand(JsonSerializer.Serialize(recipe), null, "nick", false), default);
+            Assert.Equal(UpsertRecipeStatus.Updated, result.Status);
+            Assert.Empty(repository.LastReplaced!.translations);
+        }
+
+        [Fact]
+        public async Task Upsert_LegacyEditPreservesLanguages()
+        {
+            var existing = CreateRecipe("1", "nick");
+            existing.language = "pl";
+            existing.translations = [new RecipeTranslation { language = "en", title = "Soup" }];
+            var repository = new FakeRecipesRepository { GetByIdReturn = existing };
+            var handler = new UpsertRecipeCommandHandler(new FakeUnitOfWork(repository), new FakePhotoService());
+            const string json = """
+                {
+                  "id":"1","title":"Zupa","description":"Szybka zupa","category":"Obiad",
+                  "servings":1,"preparationTime":5,"cookingTime":10,
+                  "ingredients":[{"name":"sól","quantity":"1"}],"instructions":["Wymieszaj."]
+                }
+                """;
+
+            var result = await handler.Handle(new UpsertRecipeCommand(json, null, "nick", false), default);
+            Assert.Equal(UpsertRecipeStatus.Updated, result.Status);
+            Assert.Equal("pl", repository.LastReplaced!.language);
+            Assert.Equal("Zupa", repository.LastReplaced.title);
+            Assert.Equal("Soup", Assert.Single(repository.LastReplaced.translations).title);
         }
 
         [Fact]
@@ -386,6 +507,7 @@ namespace CulinaryRecipes.API.Tests.Handlers
 
     internal sealed class FakeRecipesRepository : IRecipesRepository
     {
+        public string? LastLanguage { get; private set; }
         public List<Recipes> GetFilteredReturn { get; set; } = new();
         public (string[]? Tags, string? Category, bool? PublishedOnly, string? UserNick, string? Content)? LastGetFilteredArgs { get; private set; }
 
@@ -453,33 +575,38 @@ namespace CulinaryRecipes.API.Tests.Handlers
             return Task.CompletedTask;
         }
 
-        public Task<List<Recipes>> GetFilteredAsync(string[]? tags = null, string? category = null, bool? publishedOnly = null, string? userNick = "", string? content = "")
+        public Task<List<Recipes>> GetFilteredAsync(string[]? tags = null, string? category = null, bool? publishedOnly = null, string? userNick = "", string? content = "", string? language = null)
         {
+            LastLanguage = language;
             LastGetFilteredArgs = (tags, category, publishedOnly, userNick, content);
             return Task.FromResult(GetFilteredReturn);
         }
 
-        public Task<List<Recipes>> GetFavoritesAsync(string? userId, string[]? tags = null, string? category = null, bool? publishedOnly = null, string? content = "")
+        public Task<List<Recipes>> GetFavoritesAsync(string? userId, string[]? tags = null, string? category = null, bool? publishedOnly = null, string? content = "", string? language = null)
         {
+            LastLanguage = language;
             LastGetFavoritesArgs = (userId, tags, category, publishedOnly, content);
             return Task.FromResult(GetFavoritesReturn);
         }
 
-        public List<string> GetCategories(string? searchText)
+        public List<string> GetCategories(string? searchText, string? language = null)
         {
+            LastLanguage = language;
             LastCategoriesSearchText = searchText;
             return CategoriesReturn;
         }
 
-        public Task<List<string>> GetTagsAsync(bool? publishedOnly = null, string? userNick = "")
+        public Task<List<string>> GetTagsAsync(bool? publishedOnly = null, string? userNick = "", string? language = null)
         {
+            LastLanguage = language;
             LastGetTagsPublishedOnly = publishedOnly;
             LastGetTagsUserNick = userNick;
             return Task.FromResult(TagsReturn);
         }
 
-        public Task<List<string>> GetFavoritesTagsAsync(string? userId, bool? publishedOnly = null)
+        public Task<List<string>> GetFavoritesTagsAsync(string? userId, bool? publishedOnly = null, string? language = null)
         {
+            LastLanguage = language;
             LastGetFavoritesTagsUserId = userId;
             LastGetFavoritesTagsPublishedOnly = publishedOnly;
             return Task.FromResult(FavoritesTagsReturn);

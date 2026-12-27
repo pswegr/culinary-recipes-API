@@ -50,6 +50,8 @@ namespace CulinaryRecipes.API.Features.Recipes.Handlers
                     "$.cookingTime" => UpsertRecipeResult.BadRequest("cookingTime", "nonNegativeInteger"),
                     "$.ingredients" => UpsertRecipeResult.BadRequest("ingredients"),
                     "$.instructions" => UpsertRecipeResult.BadRequest("instructions"),
+                    "$.language" => UpsertRecipeResult.BadRequest("language"),
+                    "$.translations" => UpsertRecipeResult.BadRequest("translations"),
                     _ => UpsertRecipeResult.BadRequest()
                 };
             }
@@ -73,6 +75,13 @@ namespace CulinaryRecipes.API.Features.Recipes.Handlers
 
                 if (recipeFromDb.createdBy == request.UserNick || request.IsAdmin)
                 {
+                    // A client that predates language selection can only edit the primary content.
+                    if (recipeModel.language == null)
+                    {
+                        recipeModel.language = recipeFromDb.language;
+                        recipeModel.translations = recipeFromDb.translations;
+                    }
+
                     recipeModel.updatedBy = request.UserNick;
                     recipeModel.isActive = true;
                     if (photoUploadResult?.SecureUrl?.AbsoluteUri != null)
@@ -114,12 +123,7 @@ namespace CulinaryRecipes.API.Features.Recipes.Handlers
         private static Dictionary<string, string[]> ValidateRecipe(RecipesModel recipe, JsonElement source)
         {
             var errors = new Dictionary<string, string[]>();
-            if (string.IsNullOrWhiteSpace(recipe.title))
-                errors["title"] = ["required"];
-            if (string.IsNullOrWhiteSpace(recipe.description))
-                errors["description"] = ["required"];
-            if (string.IsNullOrWhiteSpace(recipe.category))
-                errors["category"] = ["required"];
+            ValidateContent(recipe, errors);
 
             if (recipe.servings < 1)
                 errors["servings"] = ["positiveInteger"];
@@ -129,18 +133,52 @@ namespace CulinaryRecipes.API.Features.Recipes.Handlers
             if (recipe.cookingTime < 0 || !source.TryGetProperty("cookingTime", out _))
                 errors["cookingTime"] = ["nonNegativeInteger"];
 
-            if (recipe.ingredients is not { Count: > 0 })
-                errors["ingredients"] = ["required"];
-            else if (recipe.ingredients.Any(item => string.IsNullOrWhiteSpace(item?.name)
-                || string.IsNullOrWhiteSpace(item.quantity)))
-                errors["ingredients"] = ["invalid"];
+            if (recipe.language == null && recipe.translations is { Count: > 0 })
+                errors["language"] = ["required"];
+            else if (recipe.language != null && !RecipeTranslation.IsSupportedLanguage(recipe.language))
+                errors["language"] = ["invalid"];
 
-            if (recipe.instructions is not { Count: > 0 })
-                errors["instructions"] = ["required"];
-            else if (recipe.instructions.Any(string.IsNullOrWhiteSpace))
-                errors["instructions"] = ["invalid"];
+            if (recipe.translations == null)
+            {
+                errors["translations"] = ["invalid"];
+                return errors;
+            }
+
+            var languages = new HashSet<string?> { recipe.language };
+            foreach (var translation in recipe.translations)
+            {
+                if (translation == null || !RecipeTranslation.IsSupportedLanguage(translation.language)
+                    || !languages.Add(translation.language))
+                {
+                    errors["translations"] = ["invalid"];
+                    continue;
+                }
+
+                ValidateContent(translation, errors, $"translations.{translation.language}.");
+            }
 
             return errors;
+        }
+
+        private static void ValidateContent(RecipeTranslation recipe, Dictionary<string, string[]> errors, string prefix = "")
+        {
+            if (string.IsNullOrWhiteSpace(recipe.title))
+                errors[prefix + "title"] = ["required"];
+            if (string.IsNullOrWhiteSpace(recipe.description))
+                errors[prefix + "description"] = ["required"];
+            if (string.IsNullOrWhiteSpace(recipe.category))
+                errors[prefix + "category"] = ["required"];
+
+            if (recipe.ingredients is not { Count: > 0 })
+                errors[prefix + "ingredients"] = ["required"];
+            else if (recipe.ingredients.Any(item => string.IsNullOrWhiteSpace(item?.name)
+                || string.IsNullOrWhiteSpace(item.quantity)))
+                errors[prefix + "ingredients"] = ["invalid"];
+
+            if (recipe.instructions is not { Count: > 0 })
+                errors[prefix + "instructions"] = ["required"];
+            else if (recipe.instructions.Any(string.IsNullOrWhiteSpace))
+                errors[prefix + "instructions"] = ["invalid"];
         }
 
         private static Photo BuildPhoto(ImageUploadResult imageUploadResult)

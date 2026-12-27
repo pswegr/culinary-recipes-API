@@ -15,22 +15,22 @@ namespace CulinaryRecipes.API.Controllers
     {
         [HttpGet("GetAll")]
         [Authorize(Roles = "Admin")]
-        public async Task<List<Recipes>> Get([FromQuery] string[]? tags, [FromQuery] string? category, [FromQuery] string? content) =>
-            await mediator.Send(new GetRecipesQuery(tags, category, content));
+        public async Task<List<Recipes>> Get([FromQuery] string[]? tags, [FromQuery] string? category, [FromQuery] string? content, [FromQuery] string? language = null) =>
+            await mediator.Send(new GetRecipesQuery(tags, category, content, Language: language));
 
         [HttpGet("GetAllCreatedByUser")]
         [Authorize]
-        public async Task<List<Recipes>> GetAllCreatedByUser([FromQuery] string[]? tags, [FromQuery] string? category, [FromQuery] string? content) =>
-            await mediator.Send(new GetRecipesQuery(tags, category, content, UserNick: User.FindFirstValue(ClaimTypes.GivenName)));
+        public async Task<List<Recipes>> GetAllCreatedByUser([FromQuery] string[]? tags, [FromQuery] string? category, [FromQuery] string? content, [FromQuery] string? language = null) =>
+            await mediator.Send(new GetRecipesQuery(tags, category, content, UserNick: User.FindFirstValue(ClaimTypes.GivenName), Language: language));
 
         [HttpGet("GetFavorites")]
         [Authorize]
-        public async Task<List<Recipes>> GetFavorites([FromQuery] string[]? tags, [FromQuery] string? category, [FromQuery] string? content) =>
-            await mediator.Send(new GetFavoritesQuery(User.FindFirstValue(ClaimTypes.NameIdentifier), tags, category, content, PublishedOnly: true));
+        public async Task<List<Recipes>> GetFavorites([FromQuery] string[]? tags, [FromQuery] string? category, [FromQuery] string? content, [FromQuery] string? language = null) =>
+            await mediator.Send(new GetFavoritesQuery(User.FindFirstValue(ClaimTypes.NameIdentifier), tags, category, content, PublishedOnly: true, Language: language));
 
         [HttpGet]
-        public async Task<List<Recipes>> GetPublished([FromQuery] string[]? tags, [FromQuery] string? category, [FromQuery] string? content) =>
-            await mediator.Send(new GetRecipesQuery(tags, category, content, PublishedOnly: true));
+        public async Task<List<Recipes>> GetPublished([FromQuery] string[]? tags, [FromQuery] string? category, [FromQuery] string? content, [FromQuery] string? language = null) =>
+            await mediator.Send(new GetRecipesQuery(tags, category, content, PublishedOnly: true, Language: language));
 
         [HttpGet("{id:length(24)}")]
         public async Task<ActionResult<Recipes>> Get(string id)
@@ -45,6 +45,8 @@ namespace CulinaryRecipes.API.Controllers
             return recipes;
         }
 
+        // The new route prevents older servers from silently discarding translation fields.
+        [HttpPost("UpsertWithTranslations")]
         [HttpPost("UpsertWithImage")]
         [Authorize]
         public async Task<IActionResult> Upsert([FromForm] string? recipe, IFormFile? photo)
@@ -78,43 +80,43 @@ namespace CulinaryRecipes.API.Controllers
         }
 
         [HttpGet("Categories")]
-        public async Task<ActionResult<List<string>>> GetCategories(string? searchText)
+        public async Task<ActionResult<List<string>>> GetCategories(string? searchText, [FromQuery] string? language = null)
         {
-            return await mediator.Send(new GetCategoriesQuery(searchText));
+            return await mediator.Send(new GetCategoriesQuery(searchText, language));
         }
 
         [HttpGet("Tags")]
-        public async Task<ActionResult<List<string>>> GetTags()
+        public async Task<ActionResult<List<string>>> GetTags([FromQuery] string? language = null)
         {
-            return await mediator.Send(new GetTagsQuery(PublishedOnly: true));
+            return await mediator.Send(new GetTagsQuery(PublishedOnly: true, Language: language));
         }
 
         [HttpGet("TagsForNewRecipe")]
         [Authorize]
-        public async Task<ActionResult<List<string>>> GetTagsNewRecipe()
+        public async Task<ActionResult<List<string>>> GetTagsNewRecipe([FromQuery] string? language = null)
         {
-            return await mediator.Send(new GetTagsQuery(PublishedOnly: true));
+            return await mediator.Send(new GetTagsQuery(PublishedOnly: true, Language: language));
         }
 
         [HttpGet("AllTags")]
         [Authorize(Roles = "Admin")]
-        public async Task<ActionResult<List<string>>> GetAllTags()
+        public async Task<ActionResult<List<string>>> GetAllTags([FromQuery] string? language = null)
         {
-            return await mediator.Send(new GetTagsQuery());
+            return await mediator.Send(new GetTagsQuery(Language: language));
         }
 
         [HttpGet("AllTagsCreatedByUser")]
         [Authorize]
-        public async Task<ActionResult<List<string>>> GetAllTagsCreatedByUser()
+        public async Task<ActionResult<List<string>>> GetAllTagsCreatedByUser([FromQuery] string? language = null)
         {
-            return await mediator.Send(new GetTagsQuery(UserNick: User.FindFirstValue(ClaimTypes.GivenName)));
+            return await mediator.Send(new GetTagsQuery(UserNick: User.FindFirstValue(ClaimTypes.GivenName), Language: language));
         }
 
         [HttpGet("FavoritesTags")]
         [Authorize]
-        public async Task<ActionResult<List<string>>> GetFavoritesTags()
+        public async Task<ActionResult<List<string>>> GetFavoritesTags([FromQuery] string? language = null)
         {
-            return await mediator.Send(new GetFavoritesTagsQuery(User.FindFirstValue(ClaimTypes.NameIdentifier), PublishedOnly: true));
+            return await mediator.Send(new GetFavoritesTagsQuery(User.FindFirstValue(ClaimTypes.NameIdentifier), PublishedOnly: true, Language: language));
         }
 
         [HttpPost("{id}/likeToggle")]
