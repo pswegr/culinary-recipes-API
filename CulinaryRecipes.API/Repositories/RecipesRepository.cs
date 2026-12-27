@@ -1,7 +1,8 @@
 using CulinaryRecipes.API.Data.Dao;
 using CulinaryRecipes.API.Models;
-using MongoDB.Bson;
 using MongoDB.Driver;
+using MongoDB.Driver.Linq;
+using System.Text.RegularExpressions;
 
 namespace CulinaryRecipes.API.Repositories
 {
@@ -14,106 +15,37 @@ namespace CulinaryRecipes.API.Repositories
             _dao = dao;
         }
 
-        public async Task<List<Recipes>> GetFilteredAsync(string[]? tags = null, string? category = null, bool? publishedOnly = null, string? userNick = "", string? content = "")
+        public Task<List<Recipes>> GetFilteredAsync(string[]? tags = null, string? category = null, bool? publishedOnly = null, string? userNick = "", string? content = "", string? language = null)
         {
-            var filter = BuildBaseFilter(tags, category, publishedOnly, userNick, content);
-            return await _dao.Collection.Find(filter).ToListAsync();
+            return FindRecipes(ActiveRecipes(publishedOnly, userNick), tags, category, content, language);
         }
 
-        public async Task<List<Recipes>> GetFavoritesAsync(string? userId, string[]? tags = null, string? category = null, bool? publishedOnly = null, string? content = "")
+        public Task<List<Recipes>> GetFavoritesAsync(string? userId, string[]? tags = null, string? category = null, bool? publishedOnly = null, string? content = "", string? language = null)
         {
-            var filterList = new List<FilterDefinition<Recipes>>();
-
-            if (!string.IsNullOrEmpty(userId))
-            {
-                var regex = new BsonRegularExpression(userId, "i");
-                filterList.Add(Builders<Recipes>.Filter.Regex(x => x.LikedByUsers, regex));
-            }
-
-            if (tags != null && tags.Length > 0)
-            {
-                filterList.Add(Builders<Recipes>.Filter.All(x => x.tags, tags));
-            }
-
-            if (!string.IsNullOrEmpty(category))
-            {
-                filterList.Add(Builders<Recipes>.Filter.Eq(x => x.category, category));
-            }
-
-            if (publishedOnly ?? false)
-            {
-                filterList.Add(Builders<Recipes>.Filter.Eq(x => x.published, true));
-            }
-
-            if (!string.IsNullOrEmpty(content))
-            {
-                filterList.Add(BuildContentFilter(content));
-            }
-
-            filterList.Add(Builders<Recipes>.Filter.Eq(x => x.isActive, true));
-
-            var filter = Builders<Recipes>.Filter.And(filterList);
-            return await _dao.Collection.Find(filter).ToListAsync();
+            return FindRecipes(ActiveRecipes(publishedOnly, userId: userId), tags, category, content, language);
         }
 
-        public List<string> GetCategories(string? searchText)
+        public List<string> GetCategories(string? searchText, string? language = null)
         {
+            var categories = _dao.Collection.AsQueryable()
+                .Select(RecipeSearch.InLanguage(language))
+                .Select(x => x.Version.category)
+                .Where(category => !string.IsNullOrEmpty(category));
             if (!string.IsNullOrEmpty(searchText))
             {
-                return _dao.Collection.AsQueryable()
-                    .Where(x => x.category == searchText)
-                    .Select(x => x.category)
-                    .Distinct()
-                    .Where(x => !string.IsNullOrEmpty(x))
-                    .ToList();
+                categories = categories.Where(category => category == searchText);
             }
-
-            return _dao.Collection.AsQueryable()
-                .Select(x => x.category)
-                .Distinct()
-                .Where(x => !string.IsNullOrEmpty(x))
-                .ToList();
+            return categories.Distinct().ToList();
         }
 
-        public async Task<List<string>> GetTagsAsync(bool? publishedOnly = null, string? userNick = "")
+        public Task<List<string>> GetTagsAsync(bool? publishedOnly = null, string? userNick = "", string? language = null)
         {
-            var filterList = new List<FilterDefinition<Recipes>>();
-
-            if (publishedOnly ?? false)
-            {
-                filterList.Add(Builders<Recipes>.Filter.Eq(x => x.published, true));
-            }
-
-            if (!string.IsNullOrEmpty(userNick))
-            {
-                filterList.Add(Builders<Recipes>.Filter.Eq(x => x.createdBy, userNick));
-            }
-
-            filterList.Add(Builders<Recipes>.Filter.Eq(x => x.isActive, true));
-
-            var filter = Builders<Recipes>.Filter.And(filterList);
-            return await _dao.Collection.Distinct<string>("tags", filter).ToListAsync();
+            return FindTags(ActiveRecipes(publishedOnly, userNick), language);
         }
 
-        public async Task<List<string>> GetFavoritesTagsAsync(string? userId, bool? publishedOnly = null)
+        public Task<List<string>> GetFavoritesTagsAsync(string? userId, bool? publishedOnly = null, string? language = null)
         {
-            var filterList = new List<FilterDefinition<Recipes>>();
-
-            if (publishedOnly ?? false)
-            {
-                filterList.Add(Builders<Recipes>.Filter.Eq(x => x.published, true));
-            }
-
-            if (!string.IsNullOrEmpty(userId))
-            {
-                var regex = new BsonRegularExpression(userId, "i");
-                filterList.Add(Builders<Recipes>.Filter.Regex(x => x.LikedByUsers, regex));
-            }
-
-            filterList.Add(Builders<Recipes>.Filter.Eq(x => x.isActive, true));
-
-            var filter = Builders<Recipes>.Filter.And(filterList);
-            return await _dao.Collection.Distinct<string>("tags", filter).ToListAsync();
+            return FindTags(ActiveRecipes(publishedOnly, userId: userId), language);
         }
 
         public async Task<bool> LikeRecipeToggleAsync(string recipeId, string userId)
@@ -140,56 +72,55 @@ namespace CulinaryRecipes.API.Repositories
             return true;
         }
 
-        private static FilterDefinition<Recipes> BuildBaseFilter(
-            string[]? tags,
-            string? category,
-            bool? publishedOnly,
-            string? userNick,
-            string? content)
+        private IMongoQueryable<Recipes> ActiveRecipes(bool? publishedOnly, string? userNick = null, string? userId = null)
         {
-            var filterList = new List<FilterDefinition<Recipes>>();
-
-            if (tags != null && tags.Length > 0)
+            var recipes = _dao.Collection.AsQueryable().Where(r => r.isActive);
+            if (publishedOnly == true)
             {
-                filterList.Add(Builders<Recipes>.Filter.All(x => x.tags, tags));
+                recipes = recipes.Where(r => r.published);
             }
-
-            if (!string.IsNullOrEmpty(category))
-            {
-                filterList.Add(Builders<Recipes>.Filter.Eq(x => x.category, category));
-            }
-
-            if (publishedOnly ?? false)
-            {
-                filterList.Add(Builders<Recipes>.Filter.Eq(x => x.published, true));
-            }
-
             if (!string.IsNullOrEmpty(userNick))
             {
-                filterList.Add(Builders<Recipes>.Filter.Eq(x => x.createdBy, userNick));
+                recipes = recipes.Where(r => r.createdBy == userNick);
             }
-
-            if (!string.IsNullOrEmpty(content))
+            if (!string.IsNullOrEmpty(userId))
             {
-                filterList.Add(BuildContentFilter(content));
+                var user = new Regex(userId, RegexOptions.IgnoreCase);
+                recipes = recipes.Where(r => r.LikedByUsers.Any(id => user.IsMatch(id)));
             }
-
-            filterList.Add(Builders<Recipes>.Filter.Eq(x => x.isActive, true));
-
-            return Builders<Recipes>.Filter.And(filterList);
+            return recipes;
         }
 
-        private static FilterDefinition<Recipes> BuildContentFilter(string content)
+        private static Task<List<string>> FindTags(IMongoQueryable<Recipes> recipes, string? language)
         {
-            var regex = new BsonRegularExpression(content, "i");
-            return Builders<Recipes>.Filter.Regex("title", regex) |
-                   Builders<Recipes>.Filter.Regex("description", regex) |
-                   Builders<Recipes>.Filter.Regex("createdBy", regex) |
-                   Builders<Recipes>.Filter.Regex("category", regex) |
-                   Builders<Recipes>.Filter.Regex("instructions", regex) |
-                   Builders<Recipes>.Filter.Regex("tags", regex) |
-                   Builders<Recipes>.Filter.ElemMatch(r => r.ingredients, Builders<Ingredient>.Filter.Regex("name", regex)) |
-                   Builders<Recipes>.Filter.ElemMatch(r => r.ingredients, Builders<Ingredient>.Filter.Regex("quantity", regex));
+            return recipes.Select(RecipeSearch.InLanguage(language))
+                .SelectMany(x => x.Version.tags)
+                .Distinct()
+                .ToListAsync();
+        }
+
+        private static Task<List<Recipes>> FindRecipes(
+            IMongoQueryable<Recipes> recipes, string[]? tags, string? category, string? content, string? language)
+        {
+            if (tags is not { Length: > 0 } && string.IsNullOrEmpty(category) && string.IsNullOrEmpty(content))
+            {
+                return recipes.ToListAsync();
+            }
+
+            var results = recipes.Select(RecipeSearch.InLanguage(language));
+            if (tags is { Length: > 0 })
+            {
+                results = results.Where(x => tags.All(tag => x.Version.tags.Contains(tag)));
+            }
+            if (!string.IsNullOrEmpty(category))
+            {
+                results = results.Where(x => x.Version.category == category);
+            }
+            if (!string.IsNullOrEmpty(content))
+            {
+                results = results.Where(RecipeSearch.Matches(content));
+            }
+            return results.Select(x => x.Recipe).ToListAsync();
         }
     }
 }

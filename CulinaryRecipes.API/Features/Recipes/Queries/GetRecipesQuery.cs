@@ -8,5 +8,6 @@ namespace CulinaryRecipes.API.Features.Recipes.Queries
         string? Category = null,
         string? Content = "",
         bool? PublishedOnly = null,
-        string? UserNick = "") : IRequest<List<RecipesModel>>;
+        string? UserNick = "",
+        string? Language = null) : IRequest<List<RecipesModel>>;
 }
